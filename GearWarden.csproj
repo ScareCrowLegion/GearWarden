@@ -1,0 +1,12 @@
+﻿<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Author>ScareCrowLegion</Author>
+    <Name>GearWarden</Name>
+      <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Punchline>Monitor your gearsets and stay ahead of equipment maintenance.</Punchline>
+    <Description>A Final Fantasy XIV Dalamud plugin for gearset monitoring and equipment maintenance.</Description>
+    <RepoUrl>https://github.com/ScareCrowLegion/GearWarden</RepoUrl>
+    <Tags>gear;gearsets;equipment;maintenance;monitoring</Tags>
+  </PropertyGroup>
+</Project>
