@@ -1,5 +1,8 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Interface.ImGuiNotification;
+using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using GearWarden.Models;
 using GearWarden.Services;
@@ -37,6 +40,7 @@ public class MainWindow : Window
     private int selectedGearsetId = -1;
     private string searchFilter = string.Empty;
     private string unusedSearchFilter = string.Empty;
+    private string lastNotificationWarningSignature = string.Empty;
     private bool showOnlyWarnedSets = false;
 
     private readonly GearWardenDataService dataService;
@@ -45,6 +49,8 @@ public class MainWindow : Window
     private readonly GearWardenWarningService warningService;
     private readonly SharedGearService sharedGearService;
     private readonly GameLookupService lookupService;
+    private readonly ICondition condition;
+    private readonly WarningPopupWindow warningPopup;
     private readonly Configuration configuration;
 
     private GearWardenDataSnapshot? snapshot;
@@ -56,6 +62,8 @@ public class MainWindow : Window
         GearWardenWarningService warningService,
         SharedGearService sharedGearService,
         GameLookupService lookupService,
+        ICondition condition,
+        WarningPopupWindow warningPopup,
         Configuration configuration)
         : base("GearWarden — Armory###GearWardenMain")
     {
@@ -63,6 +71,8 @@ public class MainWindow : Window
         this.warningService = warningService;
         this.sharedGearService = sharedGearService;
         this.lookupService = lookupService;
+        this.condition = condition;
+        this.warningPopup = warningPopup;
         this.configuration = configuration;
 
         comparisonService = new GearsetComparisonService();
@@ -84,11 +94,55 @@ public class MainWindow : Window
 
         if (selectedGearsetId == -1 && captured.Gearsets.Count > 0)
             selectedGearsetId = captured.Gearsets[0].Id;
+
+        NotifyIfWarningsChanged();
     }
 
     public override void OnOpen()
     {
         RefreshData();
+    }
+
+    public void CheckForWarnings(bool forceNotify = false)
+    {
+        if (forceNotify)
+            lastNotificationWarningSignature = string.Empty;
+
+        RefreshData();
+    }
+
+    public void InspectGearsetFromAlert(int? gearsetId)
+    {
+        IsOpen = true;
+        if (gearsetId.HasValue)
+        {
+            selectedGearsetId = gearsetId.Value;
+            currentSection = MainSection.Armory;
+        }
+        else
+        {
+            currentSection = MainSection.Warnings;
+        }
+    }
+
+    private void NotifyIfWarningsChanged()
+    {
+        if (IsOpen)
+            return;
+
+        if (warnings.TotalWarnings == 0)
+        {
+            lastNotificationWarningSignature = string.Empty;
+            return;
+        }
+
+        var signature = string.Join("|", warnings.Warnings.Select(w => $"{w.Type}:{w.GearsetId}:{w.ItemId}:{w.Title}"));
+
+        if (signature == lastNotificationWarningSignature)
+            return;
+
+        lastNotificationWarningSignature = signature;
+        warningPopup.ShowWarnings(warnings);
     }
 
     public override void Draw()
@@ -573,6 +627,17 @@ public class MainWindow : Window
         var wl = configuration.WarnAboutLowDurability;
         if (ImGui.Checkbox("Warn about low durability", ref wl)) { configuration.WarnAboutLowDurability = wl; changed = true; }
 
+        if (configuration.WarnAboutLowDurability)
+        {
+            var threshold = configuration.LowDurabilityWarningThreshold;
+            ImGui.SetNextItemWidth(200f);
+            if (ImGui.SliderFloat("Low Durability Threshold", ref threshold, 5f, 95f, "%.0f%%"))
+            {
+                configuration.LowDurabilityWarningThreshold = threshold;
+                changed = true;
+            }
+        }
+
         var wm = configuration.WarnAboutMissingEquipment;
         if (ImGui.Checkbox("Warn about missing equipment", ref wm)) { configuration.WarnAboutMissingEquipment = wm; changed = true; }
 
@@ -581,6 +646,56 @@ public class MainWindow : Window
 
         var wil = configuration.WarnAboutLowItemLevel;
         if (ImGui.Checkbox("Warn about low item level", ref wil)) { configuration.WarnAboutLowItemLevel = wil; changed = true; }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Text("Per-Gearset Rules");
+
+        if (snapshot is not null && ImGui.BeginTable("PerSetRules", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY))
+
+        ImGui.TableSetupColumn("Job", ImGuiTableColumnFlags.WidthFixed, 60f);
+        ImGui.TableSetupColumn("Gearset", ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn("Check Materia", ImGuiTableColumnFlags.WidthFixed, 95f);
+        ImGui.TableSetupColumn("Target iLvl", ImGuiTableColumnFlags.WidthFixed, 105f);
+        ImGui.TableHeadersRow();
+
+        foreach (var gs in snapshot!.Gearsets)
+        {
+            ImGui.TableNextRow();
+
+            // Column 1: Job
+            ImGui.TableNextColumn();
+            ImGui.Text(lookupService.GetJobAbbreviation(gs.ClassJobId));
+
+            // Column 2: Gearset Name & Current iLvl
+            ImGui.TableNextColumn();
+            ImGui.Text($"{gs.Name} (i{gs.ItemLevel})");
+
+            // Column 3: Check Materia
+            ImGui.TableNextColumn();
+            bool trackMat = configuration.MissingMateriaWarningGearsets.Contains(gs.Id);
+            if (ImGui.Checkbox($"##mat_{gs.Id}", ref trackMat))
+            {
+                if (trackMat)
+                    configuration.MissingMateriaWarningGearsets.Add(gs.Id);
+                else
+                    configuration.MissingMateriaWarningGearsets.Remove(gs.Id);
+                changed = true;
+            }
+
+            // Column 4: (Placholder for Piece 4)
+            ImGui.TableNextColumn();
+            configuration.GearsetTargetItemLevels.TryGetValue(gs.Id, out short savedTarget);
+            int targetIlvl = savedTarget;
+            ImGui.SetNextItemWidth(90f);
+            if (ImGui.InputInt($"##ilvl_{gs.Id}", ref targetIlvl, 5, 10))
+            {
+                configuration.GearsetTargetItemLevels[gs.Id] = (short)Math.Clamp(targetIlvl, 0, short.MaxValue);
+                changed = true;
+            }
+        }
+
+        ImGui.EndTable();
 
         if (changed)
         {
@@ -670,11 +785,39 @@ public class MainWindow : Window
         }
     }
 
+    private bool CanModifyGearset(out string blockedReason)
+    {
+        if (condition[ConditionFlag.InCombat])
+        {
+            blockedReason = "Cannot change or update gearsets while in combat.";
+            return false;
+        }
+
+        if (condition[ConditionFlag.BoundByDuty] || condition[ConditionFlag.BoundByDuty56] || condition[ConditionFlag.BoundByDuty95])
+        {
+            blockedReason = "Cannot change or update gearsets inside an instanced duty.";
+            return false;
+        }
+
+        if (condition[ConditionFlag.Crafting] || condition[ConditionFlag.Gathering] || condition[ConditionFlag.OccupiedInCutSceneEvent])
+        {
+            blockedReason = "Cannot change or update gearsets while crafting, gathering, or in a cutscene.";
+            return false;
+        }
+
+        blockedReason = string.Empty;
+        return true;
+    }
+
     private unsafe void DrawGearsetActionButtons(GearsetModel gearset, float buttonWidth)
     {
         var module = RaptureGearsetModule.Instance();
         if (module == null)
             return;
+
+        bool canModify = CanModifyGearset(out var blockedReason);
+
+        ImGui.BeginDisabled(!canModify);
 
         if (ImGui.Button("Equip Gearset", new Vector2(buttonWidth, 28)))
         {
@@ -690,5 +833,13 @@ public class MainWindow : Window
                 RefreshData();
             }
         }
+
+        ImGui.EndDisabled();
+
+        if (!canModify)
+        {
+            ImGui.TextColored(new Vector4(1f, 0.65f, 0.25f, 1f), blockedReason);
+        }
     }
+
 }
