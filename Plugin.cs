@@ -1,8 +1,12 @@
 using Dalamud.Game.Command;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using GearWarden.Services;
@@ -15,6 +19,9 @@ public sealed class Plugin : IDalamudPlugin
 {
     [PluginService]
     internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+
+    [PluginService]
+    internal static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
 
     [PluginService]
     internal static INotificationManager NotificationManager { get; private set; } = null!;
@@ -46,26 +53,17 @@ public sealed class Plugin : IDalamudPlugin
     private const string CommandName = "/gearwarden";
 
     public Configuration Configuration { get; private set; } = null!;
-
     public GearsetReaderService GearsetReader { get; }
-
     public InventoryReaderService InventoryReader { get; }
-
     public GearWardenDataService DataService { get; }
-
     public GearWardenWarningService WarningService { get; }
-
     public SharedGearService SharedGearService { get; }
-
     public readonly WindowSystem WindowSystem = new("GearWarden");
-
     private MainWindow MainWindow { get; init; }
-
     private WarningPopupWindow WarningPopup { get; init; }
-
     private DateTime? nextBackgroundCheckUtc;
-
     private int lastSeenGearsetIndex = -2;
+    internal static bool AllowNativeGearsetListOnce { get; set; } = false;
 
     public Plugin()
     {
@@ -108,6 +106,8 @@ public sealed class Plugin : IDalamudPlugin
         ClientState.ClassJobChanged += OnClassJobChanged;
         Framework.Update += OnFrameworkUpdate;
 
+        AddonLifecycle.RegisterListener(AddonEvent.PostSetup, "GearSetList", OnGearsetListSetup);
+
         if (ClientState.IsLoggedIn)
             ScheduleBackgroundCheck();
 
@@ -122,6 +122,8 @@ public sealed class Plugin : IDalamudPlugin
         ClientState.Login -= ScheduleBackgroundCheck;
         ClientState.ClassJobChanged -= OnClassJobChanged;
         Framework.Update -= OnFrameworkUpdate;
+
+        AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, "GearSetList", OnGearsetListSetup);
 
         WindowSystem.RemoveAllWindows();
 
@@ -169,9 +171,47 @@ public sealed class Plugin : IDalamudPlugin
         if (nextBackgroundCheckUtc is not null &&
             DateTime.UtcNow >= nextBackgroundCheckUtc.Value)
         {
+            if (!IsSafeToShowPopup())
+                return;
+
             nextBackgroundCheckUtc = null;
             MainWindow.CheckForWarnings(forceNotify: true);
         }
     }
 
+    private bool IsSafeToShowPopup()
+    {
+        if (Condition[ConditionFlag.InCombat])
+            return false;
+
+        if (Condition[ConditionFlag.BoundByDuty] ||
+            Condition[ConditionFlag.BoundByDuty56] ||
+            Condition[ConditionFlag.BoundByDuty95])
+            return false;
+
+        if (Condition[ConditionFlag.OccupiedInCutSceneEvent] ||
+            Condition[ConditionFlag.WatchingCutscene] ||
+            Condition[ConditionFlag.WatchingCutscene78])
+            return false;
+
+        return true;
+    }
+
+    private unsafe void OnGearsetListSetup(AddonEvent type, AddonArgs args)
+    {
+        if (!Configuration.ReplaceNativeGearsetWindow)
+            return;
+
+        if (AllowNativeGearsetListOnce)
+        {
+            AllowNativeGearsetListOnce = false;
+            return;
+        }
+
+        var addon = (AtkUnitBase*)args.Addon.Address;
+        if (addon != null)
+            addon->Close(true);
+
+        MainWindow.IsOpen = true;
+    }
 }

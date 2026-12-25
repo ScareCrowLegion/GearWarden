@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Reflection;
 
 namespace GearWarden.Windows;
 
@@ -38,6 +39,7 @@ public class MainWindow : Window
     private MainSection currentSection = MainSection.Armory;
     private ArmoryRoleFilter roleFilter = ArmoryRoleFilter.All;
     private int selectedGearsetId = -1;
+    private int pendingDeleteGearsetId = -1;
     private string searchFilter = string.Empty;
     private string unusedSearchFilter = string.Empty;
     private string lastNotificationWarningSignature = string.Empty;
@@ -125,9 +127,9 @@ public class MainWindow : Window
         }
     }
 
-    private void NotifyIfWarningsChanged()
+    private unsafe void NotifyIfWarningsChanged()
     {
-        if (IsOpen)
+        if (IsOpen || !configuration.EnableWarningPopups)
             return;
 
         if (warnings.TotalWarnings == 0)
@@ -136,13 +138,31 @@ public class MainWindow : Window
             return;
         }
 
-        var signature = string.Join("|", warnings.Warnings.Select(w => $"{w.Type}:{w.GearsetId}:{w.ItemId}:{w.Title}"));
+        var module = RaptureGearsetModule.Instance();
+        int equippedId = module != null
+            ? module->CurrentGearsetIndex
+            : -1;
+
+        var relevantWarnings = configuration.PopupEquippedGearsetOnly
+            ? warnings.Warnings
+              .Where(w => w.GearsetId == equippedId)
+              .ToList()
+            : warnings.Warnings;
+
+        if (relevantWarnings.Count == 0)
+        {
+            lastNotificationWarningSignature = string.Empty;
+            return;
+        }
+
+        var signature = string.Join("|", relevantWarnings.Select
+            (w => $"{w.Type}:{w.GearsetId}:{w.ItemId}:{w.Title}"));
 
         if (signature == lastNotificationWarningSignature)
             return;
 
         lastNotificationWarningSignature = signature;
-        warningPopup.ShowWarnings(warnings);
+        warningPopup.ShowWarnings(relevantWarnings, equippedId);
     }
 
     public override void Draw()
@@ -208,6 +228,17 @@ public class MainWindow : Window
         ImGui.Separator();
         ImGui.Spacing();
 
+        if (ImGui.Button("Native Gearsets", new Vector2(-1, 26)))
+        {
+            Plugin.AllowNativeGearsetListOnce = true;
+            unsafe
+            {
+                FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentModule.Instance()
+                    ->GetAgentByInternalId(FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentId.GearSet)
+                    ->Show();
+            }
+        }
+
         if (ImGui.Button("Refresh Data", new Vector2(-1, 30)))
             RefreshData();
 
@@ -261,6 +292,27 @@ public class MainWindow : Window
         ImGui.Separator();
 
         ImGui.BeginChild("GearsetRoster", new Vector2(275, 0), true);
+
+        bool canCreate = CanModifyGearset(out _);
+        ImGui.BeginDisabled(!canCreate);
+        if (ImGui.Button("+ New Set"))
+        {
+            unsafe
+            {
+                var module = RaptureGearsetModule.Instance();
+                if (module != null)
+                {
+                    int newIdx = module->CreateGearset();
+                    RefreshData();
+                    if (newIdx >= 0)
+                        selectedGearsetId = newIdx;
+                }
+            }
+        }
+
+        ImGui.EndDisabled();
+        ImGui.Spacing();
+
         DrawGearsetList();
         ImGui.EndChild();
 
@@ -387,6 +439,44 @@ public class MainWindow : Window
         CenterTextColored(new Vector4(0.45f, 0.85f, 1f, 1f), $"Average iLvl {gearset.ItemLevel}");
         ImGui.Separator();
         ImGui.Spacing();
+
+        // Checks for Unsaved Changes inside Gearset and lets you know inside Armory of GearWarden.
+        bool hasUnsavedChanges = false;
+        foreach (var gsItem in gearset.Items)
+        {
+            if (gsItem.ItemId == 0 || gsItem.SlotIndex == 13)
+                continue;
+
+            if (!comparison.TryGetValue(gsItem.SlotIndex, out var status) ||
+                status.SourceContainerType == null ||
+                !status.SourceInventorySlot.HasValue)
+                continue;
+
+            var physicalItem = snapshot!.EquippedItems
+                .Concat(snapshot.Inventory.Items)
+                .FirstOrDefault(i =>
+                      i.ContainerType == status.SourceContainerType.Value &&
+                      i.InventorySlot == status.SourceInventorySlot.Value);
+
+            if (physicalItem == null)
+                continue;
+
+            bool glamourChanged = gsItem.GlamourId != physicalItem.GlamourId;
+            bool materiaChanged = !gsItem.MateriaIds.SequenceEqual(physicalItem.MateriaIds);
+
+            if (glamourChanged || materiaChanged)
+            {
+                hasUnsavedChanges = true;
+                break;
+            }
+        }
+
+        if (hasUnsavedChanges)
+        {
+            ImGui.TextColored(new Vector4(1f, 0.75f, 0.25f, 1f),
+                "Unsaved dye, meld, or glamour changes detected.");
+            ImGui.Spacing();
+        }
 
         DrawGearsetActionButtons(gearset, centerWidth - 16f);
         ImGui.Spacing();
@@ -627,6 +717,37 @@ public class MainWindow : Window
         var wl = configuration.WarnAboutLowDurability;
         if (ImGui.Checkbox("Warn about low durability", ref wl)) { configuration.WarnAboutLowDurability = wl; changed = true; }
 
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        ImGui.Text("Pop-Up Alerts & Native Intergration");
+
+        var enabledPopups = configuration.EnableWarningPopups;
+        if (ImGui.Checkbox("Enable automatic pop-up alerts on login & gearset change", ref enabledPopups))
+        {
+            configuration.EnableWarningPopups = enabledPopups;
+            changed = true;
+        }
+
+        if (configuration.EnableWarningPopups)
+        {
+            ImGui.Indent();
+            var equippedOnly = configuration.PopupEquippedGearsetOnly;
+            if (ImGui.Checkbox("Only pop up alerts for my currently equipped gearset", ref equippedOnly))
+            {
+                configuration.PopupEquippedGearsetOnly = equippedOnly;
+                changed = true;
+            }
+            ImGui.Unindent();
+        }
+
+        var replaceNative = configuration.ReplaceNativeGearsetWindow;
+        if (ImGui.Checkbox("Open GearWarden instead of FFXIV's native Gear Set List", ref replaceNative))
+        {
+            configuration.ReplaceNativeGearsetWindow = replaceNative;
+            changed = true;
+        }
+
         if (configuration.WarnAboutLowDurability)
         {
             var threshold = configuration.LowDurabilityWarningThreshold;
@@ -831,6 +952,64 @@ public class MainWindow : Window
             {
                 module->UpdateGearset(gearset.Id);
                 RefreshData();
+            }
+        }
+
+        ImGui.Spacing();
+
+        float halfWidth = (buttonWidth - 6f) * 0.5f;
+
+        // Move Up / Down Reordering
+        ImGui.BeginDisabled(gearset.Id <= 0);
+        if (ImGui.Button("Move Up", new Vector2(halfWidth, 24)))
+        {
+            module->ReassignGearsetId(gearset.Id, gearset.Id - 1);
+            selectedGearsetId = gearset.Id - 1;
+            pendingDeleteGearsetId = -1;
+            RefreshData();
+        }
+        ImGui.EndDisabled();
+
+        ImGui.SameLine(0, 6);
+
+        ImGui.BeginDisabled(gearset.Id >= snapshot!.Gearsets.Count - 1);
+        if (ImGui.Button("Move Down", new Vector2(halfWidth, 24)))
+        {
+            module->ReassignGearsetId(gearset.Id, gearset.Id + 1);
+            selectedGearsetId = gearset.Id + 1;
+            pendingDeleteGearsetId = -1;
+            RefreshData();
+        }
+        ImGui.EndDisabled();
+
+        ImGui.Spacing();
+
+        // Two-Click Safe Delete Button
+        if (pendingDeleteGearsetId == gearset.Id)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.75f, 0.2f, 0.2f, 1f));
+
+            if (ImGui.Button("Confirm Delete?", new Vector2(halfWidth, 26)))
+            {
+                module->DeleteGearset(gearset.Id);
+                pendingDeleteGearsetId = -1;
+                selectedGearsetId = -1;
+                RefreshData();
+            }
+
+            ImGui.PopStyleColor();
+            ImGui.SameLine(0, 6);
+
+            if (ImGui.Button("Cancel", new Vector2(halfWidth, 26)))
+            {
+                pendingDeleteGearsetId = -1;
+            }
+        }
+        else
+        {
+            if (ImGui.Button("Delete Gearset", new Vector2(buttonWidth, 26)))
+            {
+                pendingDeleteGearsetId = gearset.Id;
             }
         }
 
