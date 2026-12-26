@@ -21,6 +21,9 @@ public sealed class Plugin : IDalamudPlugin
     internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
 
     [PluginService]
+    internal static IGameGui GameGui { get; private set; } = null!;
+
+    [PluginService]
     internal static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
 
     [PluginService]
@@ -90,9 +93,11 @@ public sealed class Plugin : IDalamudPlugin
 
         var lookupService = new GameLookupService(DataManager, TextureProvider, PlayerState);
 
+        var upgradeService = new EquipmentUpgradeService(lookupService);
+
         WarningPopup = new WarningPopupWindow(lookupService, gearsetId => MainWindow!.InspectGearsetFromAlert(gearsetId));
 
-        MainWindow = new MainWindow(DataService, WarningService, SharedGearService, lookupService, Condition, WarningPopup, Configuration);
+        MainWindow = new MainWindow(DataService, WarningService, SharedGearService, lookupService, upgradeService, Condition, WarningPopup, Configuration);
 
         WindowSystem.AddWindow(MainWindow);
         WindowSystem.AddWindow(WarningPopup);

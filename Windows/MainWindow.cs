@@ -51,12 +51,15 @@ public class MainWindow : Window
     private readonly GearWardenWarningService warningService;
     private readonly SharedGearService sharedGearService;
     private readonly GameLookupService lookupService;
+    private readonly EquipmentUpgradeService upgradeService;
     private readonly ICondition condition;
     private readonly WarningPopupWindow warningPopup;
     private readonly Configuration configuration;
 
     private GearWardenDataSnapshot? snapshot;
     private List<SharedGearModel> sharedGear = [];
+    private readonly Dictionary<byte, Dictionary<byte, InventoryItemModel>>
+        upgradeCache = new();
     private GearWardenWarningCollection warnings = new();
 
     public MainWindow(
@@ -64,6 +67,7 @@ public class MainWindow : Window
         GearWardenWarningService warningService,
         SharedGearService sharedGearService,
         GameLookupService lookupService,
+        EquipmentUpgradeService upgradeService,
         ICondition condition,
         WarningPopupWindow warningPopup,
         Configuration configuration)
@@ -73,6 +77,7 @@ public class MainWindow : Window
         this.warningService = warningService;
         this.sharedGearService = sharedGearService;
         this.lookupService = lookupService;
+        this.upgradeService = upgradeService;
         this.condition = condition;
         this.warningPopup = warningPopup;
         this.configuration = configuration;
@@ -91,6 +96,7 @@ public class MainWindow : Window
     {
         var captured = dataService.CaptureSnapshot();
         snapshot = captured;
+        upgradeCache.Clear();
         sharedGear = sharedGearService.GetSharedGear(captured);
         warnings = warningService.GetAllWarnings(captured, configuration);
 
@@ -407,9 +413,26 @@ public class MainWindow : Window
         }
     }
 
+    private Dictionary<byte, InventoryItemModel> GetGearsetUpgrades(GearsetModel gearset, IEnumerable<GearsetEquipmentStatusModel> comparison)
+    {
+        if (snapshot is null)
+            return new();
+
+        if (!upgradeCache.TryGetValue(gearset.Id, out var recommendations))
+        {
+            recommendations = upgradeService.FindGearsetUpgrades(
+                gearset, snapshot, comparison);
+
+            upgradeCache[gearset.Id] = recommendations;
+        }
+
+        return recommendations;
+    }
+
     private void DrawPaperdoll(GearsetModel gearset)
     {
         var comparison = comparisonService.CompareGearset(gearset, snapshot!).ToDictionary(c => c.SlotIndex);
+        var upgrades = GetGearsetUpgrades(gearset, comparison.Values);
         var itemsBySlot = gearset.Items.ToDictionary(i => i.SlotIndex);
         var gsWarnings = warnings.Warnings.Where(w => w.GearsetId == gearset.Id).ToList();
 
@@ -424,7 +447,8 @@ public class MainWindow : Window
         {
             itemsBySlot.TryGetValue((byte)slotIdx, out var item);
             comparison.TryGetValue((byte)slotIdx, out var status);
-            DrawSlotCard(slotIdx, item, status, sideWidth);
+            upgrades.TryGetValue((byte)slotIdx, out var upgrade);
+            DrawSlotCard(slotIdx, item, status, sideWidth, upgrade);
         }
         ImGui.EndChild();
 
@@ -524,12 +548,13 @@ public class MainWindow : Window
         {
             itemsBySlot.TryGetValue((byte)slotIdx, out var item);
             comparison.TryGetValue((byte)slotIdx, out var status);
-            DrawSlotCard(slotIdx, item, status, sideWidth);
+            upgrades.TryGetValue((byte)slotIdx, out var upgrade);
+            DrawSlotCard(slotIdx, item, status, sideWidth, upgrade);
         }
         ImGui.EndChild();
     }
 
-    private void DrawSlotCard(int slotIndex, GearsetItemModel? item, GearsetEquipmentStatusModel? status, float width)
+    private void DrawSlotCard(int slotIndex, GearsetItemModel? item, GearsetEquipmentStatusModel? status, float width, InventoryItemModel? upgrade = null)
     {
         var slotName = slotIndex < SlotNames.Length ? SlotNames[slotIndex] : $"Slot {slotIndex}";
         bool hasItem = item != null && item.ItemId != 0;
@@ -561,15 +586,41 @@ public class MainWindow : Window
         ImGui.PopStyleColor();
 
         if (hasItem)
-            lookupService.DrawIcon(lookupService.GetItemIconId(item!.ItemId), new Vector2(50, 50));
+        {
+            lookupService.DrawIcon(
+                lookupService.GetItemIconId(item!.ItemId),
+                new Vector2(50, 50));
+        }
         else
+        {
             ImGui.Dummy(new Vector2(50, 50));
+        }
 
         ImGui.SameLine();
         ImGui.BeginGroup();
 
         uint ilvl = hasItem ? lookupService.GetItemLevel(item!.ItemId) : 0;
-        ImGui.TextDisabled(ilvl > 0 ? $"{slotName.ToUpperInvariant()}  •  i{ilvl}" : slotName.ToUpperInvariant());
+        var slotHeader = ilvl > 0
+            ? $"{slotName.ToUpperInvariant()}  •  i{ilvl}"
+            : slotName.ToUpperInvariant();
+
+        if (upgrade != null)
+        {
+            var upgradeLabel = "▲ Upgrade";
+            float availableWidth = ImGui.GetContentRegionAvail().X;
+
+            if (ImGui.CalcTextSize(slotHeader).X + 6f +
+                ImGui.CalcTextSize(upgradeLabel).X > availableWidth)
+            {
+                upgradeLabel = "▲";
+            }
+
+            ImGui.TextColored(new Vector4(0.45f, 0.9f, 0.55f, 1f), upgradeLabel);
+
+            ImGui.SameLine(0, 6);
+        }
+
+        ImGui.TextDisabled(slotHeader);
 
         if (hasItem)
         {
@@ -626,6 +677,31 @@ public class MainWindow : Window
                     if (item.MateriaIds[m] == 0) continue;
                     ImGui.BulletText(lookupService.GetMateriaName(item.MateriaIds[m], item.MateriaGrades[m]));
                 }
+            }
+
+            if (upgrade != null)
+            {
+                uint upgradeLevel = lookupService.GetItemLevel(upgrade.ItemId);
+
+                ImGui.Separator();
+
+                ImGui.TextColored(new Vector4(0.45f, 0.9f, 0.55f, 1f),
+                    "Potential Upgrade");
+
+                lookupService.DrawIcon(lookupService.GetItemIconId(upgrade.ItemId),
+                    new Vector2(28, 28));
+
+                ImGui.SameLine();
+                ImGui.Text(lookupService.GetItemName(upgrade.ItemId));
+
+                ImGui.Text($"Item Level: {ilvl} → {upgradeLevel} (+{upgradeLevel - ilvl})");
+
+                var location = upgrade.ContainerType.ToString()
+                    .StartsWith("Armory", StringComparison.Ordinal)
+                    ? "Armoury Chest"
+                    : "Inventory";
+
+                ImGui.TextDisabled($"Location: {location}");
             }
 
             ImGui.EndTooltip();

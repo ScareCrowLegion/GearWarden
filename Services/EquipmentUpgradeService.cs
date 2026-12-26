@@ -1,4 +1,5 @@
 using GearWarden.Models;
+using Lumina.Excel.Sheets;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -68,7 +69,7 @@ public sealed class EquipmentUpgradeService
                 ));
     }
 
-    public InventoryItemModel? FindBestUpgrade(GearsetModel gearset, int slotIndex, GearWardenDataSnapshot snapshot, IEnumerable<GearsetEquipmentStatusModel> comparison)
+    public InventoryItemModel? FindBestUpgrade(GearsetModel gearset, int slotIndex, GearWardenDataSnapshot snapshot, IEnumerable<GearsetEquipmentStatusModel> comparison, IEnumerable<InventoryItemModel>? existingRecommendations = null)
     {
         if (!gearset.Exists || slotIndex is 5 or 13)
             return null;
@@ -97,9 +98,50 @@ public sealed class EquipmentUpgradeService
                 item, gearset, slotIndex))
             .Where(item => !HasSlotConflict(
                 item, gearset, slotIndex))
+            .Where(item => existingRecommendations == null ||
+                !HasRecommendationConflict(item, existingRecommendations))
             .OrderByDescending(item => lookupService.GetItemLevel(item.ItemId))
             .ThenByDescending(item => item.IsHq)
             .ThenByDescending(item => item.Condition)
             .FirstOrDefault();
+    }
+
+    public Dictionary<byte, InventoryItemModel> FindGearsetUpgrades(GearsetModel gearset, GearWardenDataSnapshot snapshot, IEnumerable<GearsetEquipmentStatusModel> comparison)
+    {
+        var recommendations = new Dictionary<byte, InventoryItemModel>();
+
+        foreach (var item in gearset.Items
+            .Where(item => item.ItemId != 0 &&
+                 item.SlotIndex is not (5 or 13))
+            .OrderBy(item => lookupService.GetItemLevel(item.ItemId))
+            .ThenBy(item => item.SlotIndex))
+
+        {
+
+            var upgrade = FindBestUpgrade(
+                gearset,
+                item.SlotIndex,
+                snapshot,
+                comparison,
+                recommendations.Values);
+
+            if (upgrade != null)
+                recommendations[item.SlotIndex] = upgrade;
+        }
+
+        return recommendations;
+    }
+
+    private bool HasRecommendationConflict(InventoryItemModel candidate, IEnumerable<InventoryItemModel> recommendations)
+    {
+        var (baseId, _) = GameLookupService.NormalizeItemId(candidate.ItemId);
+        bool isUnique = lookupService.IsUniqueItem(candidate.ItemId);
+
+        return recommendations.Any(item =>
+            (item.ContainerType == candidate.ContainerType &&
+             item.InventorySlot == candidate.InventorySlot)
+             ||
+             (isUnique &&
+              GameLookupService.NormalizeItemId(item.ItemId).BaseId == baseId));
     }
 }
