@@ -42,6 +42,9 @@ public sealed class Plugin : IDalamudPlugin
     internal static IClientState ClientState { get; private set;  } = null!;
 
     [PluginService]
+    internal static IPlayerState PlayerState { get; private set; } = null!;
+
+    [PluginService]
     internal static IFramework Framework {  get; private set; } = null!;
 
     [PluginService]
@@ -85,7 +88,7 @@ public sealed class Plugin : IDalamudPlugin
             new EquipmentDurabilityService(),
             new GearsetComparisonService());
 
-        var lookupService = new GameLookupService(DataManager, TextureProvider);
+        var lookupService = new GameLookupService(DataManager, TextureProvider, PlayerState);
 
         WarningPopup = new WarningPopupWindow(lookupService, gearsetId => MainWindow!.InspectGearsetFromAlert(gearsetId));
 
