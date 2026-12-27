@@ -13,6 +13,7 @@ using GearWarden.Services;
 using GearWarden.Windows;
 using System;
 using System.Runtime.CompilerServices;
+using System.Net;
 
 namespace GearWarden;
 
@@ -67,7 +68,9 @@ public sealed class Plugin : IDalamudPlugin
     public SharedGearService SharedGearService { get; }
     public readonly WindowSystem WindowSystem = new("GearWarden");
     private MainWindow MainWindow { get; init; }
+    private GearsetQuickWindow QuickWindow { get; init; }
     private WarningPopupWindow WarningPopup { get; init; }
+    private GearsetActionService GearsetActions { get; }
     private DateTime? nextBackgroundCheckUtc;
     private int lastSeenGearsetIndex = -2;
     internal static bool AllowNativeGearsetListOnce { get; set; } = false;
@@ -104,12 +107,25 @@ public sealed class Plugin : IDalamudPlugin
 
         var upgradeService = new EquipmentUpgradeService(lookupService);
 
+        GearsetActions = new GearsetActionService(Condition, ClientState, GearsetReader, Configuration);
+
+        GearsetActions.GearsetActionRequested += ScheduleBackgroundCheck;
+
         WarningPopup = new WarningPopupWindow(lookupService, gearsetId => MainWindow!.InspectGearsetFromAlert(gearsetId));
 
-        MainWindow = new MainWindow(DataService, WarningService, SharedGearService, lookupService, upgradeService, Condition, WarningPopup, Configuration);
+        MainWindow = new MainWindow(DataService, WarningService, SharedGearService, lookupService, upgradeService, GearsetActions, WarningPopup, Configuration);
+
+        QuickWindow = new GearsetQuickWindow(GearsetReader, lookupService, DataService, WarningService, Configuration,  GearsetActions, () =>
+        {
+            MainWindow.IsOpen = true;
+        },
+        gearsetId => MainWindow.InspectGearsetFromAlert(gearsetId));
+
+        MainWindow.DataRefreshed += QuickWindow.ApplySnapshot;
 
         WindowSystem.AddWindow(MainWindow);
         WindowSystem.AddWindow(WarningPopup);
+        WindowSystem.AddWindow(QuickWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -142,6 +158,10 @@ public sealed class Plugin : IDalamudPlugin
 
         AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, "GearSetList", OnGearsetListSetup);
 
+        MainWindow.DataRefreshed -= QuickWindow.ApplySnapshot;
+
+        GearsetActions.GearsetActionRequested -= ScheduleBackgroundCheck;
+
         WindowSystem.RemoveAllWindows();
 
         CommandManager.RemoveHandler(CommandName);
@@ -149,6 +169,13 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnCommand(string command, string args)
     {
+        if (string.Equals(args.Trim(), "quick",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            QuickWindow.ToggleStandalone();
+            return;
+        }
+
         ToggleMainUi();
     }
 
@@ -227,9 +254,12 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         var addon = (AtkUnitBase*)args.Addon.Address;
-        if (addon != null)
-            addon->Close(true);
 
-        MainWindow.IsOpen = true;
+        if (addon == null)
+            return;
+
+        addon->Close(true);
+
+        QuickWindow.OpenFromNativeList();
     }
 }

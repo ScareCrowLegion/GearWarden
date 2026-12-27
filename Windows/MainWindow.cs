@@ -40,7 +40,8 @@ public class MainWindow : Window
     private MainSection currentSection = MainSection.Armory;
     private ArmoryRoleFilter roleFilter = ArmoryRoleFilter.All;
     private int selectedGearsetId = -1;
-    private int pendingDeleteGearsetId = -1;
+    private GearsetModel? pendingDeleteGearset;
+    private string gearsetActionError = string.Empty;
     private string searchFilter = string.Empty;
     private string unusedSearchFilter = string.Empty;
     private string lastNotificationWarningSignature = string.Empty;
@@ -53,9 +54,10 @@ public class MainWindow : Window
     private readonly SharedGearService sharedGearService;
     private readonly GameLookupService lookupService;
     private readonly EquipmentUpgradeService upgradeService;
-    private readonly ICondition condition;
+    private readonly GearsetActionService gearsetActions;
     private readonly WarningPopupWindow warningPopup;
     private readonly Configuration configuration;
+    internal event Action<GearWardenDataSnapshot, GearWardenWarningCollection>? DataRefreshed;
 
     private GearWardenDataSnapshot? snapshot;
     private List<SharedGearModel> sharedGear = [];
@@ -69,7 +71,7 @@ public class MainWindow : Window
         SharedGearService sharedGearService,
         GameLookupService lookupService,
         EquipmentUpgradeService upgradeService,
-        ICondition condition,
+        GearsetActionService gearsetActions,
         WarningPopupWindow warningPopup,
         Configuration configuration)
         : base("GearWarden — Armory###GearWardenMain")
@@ -79,7 +81,7 @@ public class MainWindow : Window
         this.sharedGearService = sharedGearService;
         this.lookupService = lookupService;
         this.upgradeService = upgradeService;
-        this.condition = condition;
+        this.gearsetActions = gearsetActions;
         this.warningPopup = warningPopup;
         this.configuration = configuration;
 
@@ -103,6 +105,8 @@ public class MainWindow : Window
 
         if (selectedGearsetId == -1 && captured.Gearsets.Count > 0)
             selectedGearsetId = captured.Gearsets[0].Id;
+
+        DataRefreshed?.Invoke(captured, warnings);
 
         NotifyIfWarningsChanged();
     }
@@ -302,19 +306,12 @@ public class MainWindow : Window
 
         bool canCreate = CanModifyGearset(out _);
         ImGui.BeginDisabled(!canCreate);
-        if (ImGui.Button("+ New Set"))
+
+        if (ImGui.Button(" + New Set") &&
+            gearsetActions.TryCreateGearset(out var newIdx, out _))
         {
-            unsafe
-            {
-                var module = RaptureGearsetModule.Instance();
-                if (module != null)
-                {
-                    int newIdx = module->CreateGearset();
-                    RefreshData();
-                    if (newIdx >= 0)
-                        selectedGearsetId = newIdx;
-                }
-            }
+            selectedGearsetId = newIdx;
+            RefreshData();
         }
 
         ImGui.EndDisabled();
@@ -1005,26 +1002,7 @@ public class MainWindow : Window
 
     private bool CanModifyGearset(out string blockedReason)
     {
-        if (condition[ConditionFlag.InCombat])
-        {
-            blockedReason = "Cannot change or update gearsets while in combat.";
-            return false;
-        }
-
-        if (condition[ConditionFlag.BoundByDuty] || condition[ConditionFlag.BoundByDuty56] || condition[ConditionFlag.BoundByDuty95])
-        {
-            blockedReason = "Cannot change or update gearsets inside an instanced duty.";
-            return false;
-        }
-
-        if (condition[ConditionFlag.Crafting] || condition[ConditionFlag.Gathering] || condition[ConditionFlag.OccupiedInCutSceneEvent])
-        {
-            blockedReason = "Cannot change or update gearsets while crafting, gathering, or in a cutscene.";
-            return false;
-        }
-
-        blockedReason = string.Empty;
-        return true;
+        return gearsetActions.CanModifyGearset(out blockedReason);
     }
 
     private unsafe void DrawGearsetActionButtons(GearsetModel gearset, float buttonWidth)
@@ -1039,7 +1017,7 @@ public class MainWindow : Window
 
         if (ImGui.Button("Equip Gearset", new Vector2(buttonWidth, 28)))
         {
-            module->EquipGearset(gearset.Id);
+            gearsetActions.TryRequestEquipGearset(gearset.Id, out _);
             RefreshData();
         }
 
@@ -1047,7 +1025,7 @@ public class MainWindow : Window
         {
             if (ImGui.Button("Update Gearset", new Vector2(buttonWidth, 26)))
             {
-                module->UpdateGearset(gearset.Id);
+                gearsetActions.TryUpdateGearset(gearset.Id, out _);
                 RefreshData();
             }
         }
@@ -1057,24 +1035,40 @@ public class MainWindow : Window
         float halfWidth = (buttonWidth - 6f) * 0.5f;
 
         // Move Up / Down Reordering
-        ImGui.BeginDisabled(gearset.Id <= 0);
+        ImGui.BeginDisabled(!snapshot!.Gearsets.Any(gs => gs.Id < gearset.Id));
         if (ImGui.Button("Move Up", new Vector2(halfWidth, 24)))
         {
-            module->ReassignGearsetId(gearset.Id, gearset.Id - 1);
-            selectedGearsetId = gearset.Id - 1;
-            pendingDeleteGearsetId = -1;
+            if (gearsetActions.TryMoveGearset(gearset.Id, -1, out var newId, out var reason))
+            {
+                selectedGearsetId = newId;
+                gearsetActionError = string.Empty;
+            }
+            else
+            {
+                gearsetActionError = reason;
+            }
+
+            pendingDeleteGearset = null;
             RefreshData();
         }
         ImGui.EndDisabled();
 
         ImGui.SameLine(0, 6);
 
-        ImGui.BeginDisabled(gearset.Id >= snapshot!.Gearsets.Count - 1);
+        ImGui.BeginDisabled(!snapshot!.Gearsets.Any(gs => gs.Id > gearset.Id));
         if (ImGui.Button("Move Down", new Vector2(halfWidth, 24)))
         {
-            module->ReassignGearsetId(gearset.Id, gearset.Id + 1);
-            selectedGearsetId = gearset.Id + 1;
-            pendingDeleteGearsetId = -1;
+            if (gearsetActions.TryMoveGearset(gearset.Id, 1, out var newId, out var reason))
+            {
+                selectedGearsetId = newId;
+                gearsetActionError = string.Empty;
+            }
+            else
+            {
+                gearsetActionError = reason;
+            }
+
+            pendingDeleteGearset = null;
             RefreshData();
         }
         ImGui.EndDisabled();
@@ -1082,32 +1076,51 @@ public class MainWindow : Window
         ImGui.Spacing();
 
         // Two-Click Safe Delete Button
-        if (pendingDeleteGearsetId == gearset.Id)
+        // Two-click safe deletion
+        bool isEquipped = module->CurrentGearsetIndex == gearset.Id;
+
+        if (pendingDeleteGearset?.Id != gearset.Id ||
+            !canModify || isEquipped)
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.75f, 0.2f, 0.2f, 1f));
+            pendingDeleteGearset = null;
+        }
+
+        ImGui.BeginDisabled(isEquipped);
+
+        if (pendingDeleteGearset is { } pending)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button,
+                new Vector4(0.75f, 0.2f, 0.2f, 1f));
 
             if (ImGui.Button("Confirm Delete?", new Vector2(halfWidth, 26)))
             {
-                module->DeleteGearset(gearset.Id);
-                pendingDeleteGearsetId = -1;
-                selectedGearsetId = -1;
+                pendingDeleteGearset = null;
+
+                if (gearsetActions.TryDeleteGearset(
+                    pending, out var reason))
+                {
+                    selectedGearsetId = -1;
+                    gearsetActionError = string.Empty;
+                }
+                else
+                {
+                    gearsetActionError = reason;
+                }
+
                 RefreshData();
             }
 
             ImGui.PopStyleColor();
+
             ImGui.SameLine(0, 6);
 
             if (ImGui.Button("Cancel", new Vector2(halfWidth, 26)))
-            {
-                pendingDeleteGearsetId = -1;
-            }
+                pendingDeleteGearset = null;
         }
         else
         {
             if (ImGui.Button("Delete Gearset", new Vector2(buttonWidth, 26)))
-            {
-                pendingDeleteGearsetId = gearset.Id;
-            }
+                pendingDeleteGearset = gearset;
         }
 
         ImGui.EndDisabled();
@@ -1116,6 +1129,9 @@ public class MainWindow : Window
         {
             ImGui.TextColored(new Vector4(1f, 0.65f, 0.25f, 1f), blockedReason);
         }
+
+        if (!string.IsNullOrEmpty(gearsetActionError))
+            ImGui.TextWrapped(gearsetActionError);
     }
 
 }
