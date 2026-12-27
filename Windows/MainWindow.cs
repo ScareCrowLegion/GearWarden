@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using InteropGenerator.Runtime;
 
 namespace GearWarden.Windows;
 
@@ -786,6 +787,26 @@ public class MainWindow : Window
         ImGui.Separator();
 
         bool changed = false;
+
+        ImGui.Text("Appearance");
+
+        var selectedTheme = (int)configuration.InterfaceTheme;
+
+        string[] themeOptions =
+            [
+            "Follow Dalamud",
+            "GearWarden Dark"
+            ];
+
+        if (ImGui.Combo("Interface Theme", ref selectedTheme, themeOptions, themeOptions.Length))
+        {
+            configuration.InterfaceTheme = (GearWardenTheme)selectedTheme;
+            configuration.Save();
+        }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
 
         var wb = configuration.WarnAboutBrokenEquipment;
         if (ImGui.Checkbox("Warn about broken equipment", ref wb)) { configuration.WarnAboutBrokenEquipment = wb; changed = true; }

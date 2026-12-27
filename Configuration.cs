@@ -4,10 +4,18 @@ using Dalamud.Configuration;
 
 namespace GearWarden;
 
+public enum GearWardenTheme
+{
+    FollowDalamud = 0,
+    GearWardenDark = 1,
+}
+
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
+    public GearWardenTheme InterfaceTheme { get; set; }
+        = GearWardenTheme.FollowDalamud;
     public float LowDurabilityWarningThreshold { get; set; } = 30f;
     public bool WarnAboutLowDurability { get; set; } = true;
     public bool WarnAboutMissingMateria { get; set; } = true;

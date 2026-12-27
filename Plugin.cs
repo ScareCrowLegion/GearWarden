@@ -12,6 +12,7 @@ using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using GearWarden.Services;
 using GearWarden.Windows;
 using System;
+using System.Runtime.CompilerServices;
 
 namespace GearWarden;
 
@@ -71,6 +72,14 @@ public sealed class Plugin : IDalamudPlugin
     private int lastSeenGearsetIndex = -2;
     internal static bool AllowNativeGearsetListOnce { get; set; } = false;
 
+    public void DrawWindows()
+    {
+        using var themeScope =
+            GearWardenThemeService.Apply(Configuration.InterfaceTheme);
+
+        WindowSystem.Draw();
+    }
+
     public Plugin()
     {
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
@@ -107,7 +116,7 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "Open the GearWarden equipment monitoring window."
         });
 
-        PluginInterface.UiBuilder.Draw += WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw += DrawWindows;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
 
         ClientState.Login += ScheduleBackgroundCheck;
@@ -124,7 +133,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
-        PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw -= DrawWindows;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
 
         ClientState.Login -= ScheduleBackgroundCheck;
@@ -149,6 +158,7 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private void ScheduleBackgroundCheck()
+
     {
         nextBackgroundCheckUtc = DateTime.UtcNow.AddSeconds(3);
     }
