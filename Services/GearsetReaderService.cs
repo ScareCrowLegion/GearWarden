@@ -144,6 +144,49 @@ public sealed unsafe class GearsetReaderService
         return gearsets;
     }
 
+    public int? GetSavedGearsetFingerprint()
+    {
+        var module = RaptureGearsetModule.Instance();
+
+        if (module == null)
+            return null;
+
+        var hash = new HashCode();
+
+        for (var index = 0; index < 100; index++)
+        {
+            var entry = module->GetGearset(index);
+
+            if (entry == null ||
+                (entry->Flags & RaptureGearsetModule.GearsetFlag.Exists) == 0)
+                continue;
+
+            hash.Add(index);
+            hash.Add(entry->NameString);
+            hash.Add(entry->ClassJob);
+            hash.Add(entry->ItemLevel);
+
+            for (var slot = 0; slot < 14; slot++)
+            {
+                var item = entry->GetItem(
+                    (RaptureGearsetModule.GearsetItemIndex)slot);
+
+                hash.Add(item.ItemId);
+                hash.Add(item.GlamourId);
+                hash.Add(item.Stain0Id);
+                hash.Add(item.Stain1Id);
+
+                foreach (var materiaId in item.Materia)
+                    hash.Add(materiaId);
+
+                foreach (var materiaGrade in item.MateriaGrades)
+                    hash.Add(materiaGrade);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
+
     public void EquipGearset(int index)
     {
         var module = RaptureGearsetModule.Instance();

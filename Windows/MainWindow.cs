@@ -842,6 +842,15 @@ public class MainWindow : Window
             changed = true;
         }
 
+        var nativeTooltips = configuration.EnableNativeUpgradeTooltips;
+
+        if (ImGui.Checkbox("Show upgrades alongside native item tooltips",
+            ref nativeTooltips))
+        {
+            configuration.EnableNativeUpgradeTooltips = nativeTooltips;
+            configuration.Save();
+        }
+
         if (configuration.WarnAboutLowDurability)
         {
             var threshold = configuration.LowDurabilityWarningThreshold;
@@ -868,49 +877,52 @@ public class MainWindow : Window
 
         if (snapshot is not null && ImGui.BeginTable("PerSetRules", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY))
 
-        ImGui.TableSetupColumn("Job", ImGuiTableColumnFlags.WidthFixed, 60f);
-        ImGui.TableSetupColumn("Gearset", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("Check Materia", ImGuiTableColumnFlags.WidthFixed, 95f);
-        ImGui.TableSetupColumn("Target iLvl", ImGuiTableColumnFlags.WidthFixed, 105f);
-        ImGui.TableHeadersRow();
-
-        foreach (var gs in snapshot!.Gearsets)
         {
-            ImGui.TableNextRow();
 
-            // Column 1: Job
-            ImGui.TableNextColumn();
-            ImGui.Text(lookupService.GetJobAbbreviation(gs.ClassJobId));
+            ImGui.TableSetupColumn("Job", ImGuiTableColumnFlags.WidthFixed, 60f);
+            ImGui.TableSetupColumn("Gearset", ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableSetupColumn("Check Materia", ImGuiTableColumnFlags.WidthFixed, 95f);
+            ImGui.TableSetupColumn("Target iLvl", ImGuiTableColumnFlags.WidthFixed, 105f);
+            ImGui.TableHeadersRow();
 
-            // Column 2: Gearset Name & Current iLvl
-            ImGui.TableNextColumn();
-            ImGui.Text($"{gs.Name} (i{gs.ItemLevel})");
-
-            // Column 3: Check Materia
-            ImGui.TableNextColumn();
-            bool trackMat = configuration.MissingMateriaWarningGearsets.Contains(gs.Id);
-            if (ImGui.Checkbox($"##mat_{gs.Id}", ref trackMat))
+            foreach (var gs in snapshot!.Gearsets)
             {
-                if (trackMat)
-                    configuration.MissingMateriaWarningGearsets.Add(gs.Id);
-                else
-                    configuration.MissingMateriaWarningGearsets.Remove(gs.Id);
-                changed = true;
+                ImGui.TableNextRow();
+
+                // Column 1: Job
+                ImGui.TableNextColumn();
+                ImGui.Text(lookupService.GetJobAbbreviation(gs.ClassJobId));
+
+                // Column 2: Gearset Name & Current iLvl
+                ImGui.TableNextColumn();
+                ImGui.Text($"{gs.Name} (i{gs.ItemLevel})");
+
+                // Column 3: Check Materia
+                ImGui.TableNextColumn();
+                bool trackMat = configuration.MissingMateriaWarningGearsets.Contains(gs.Id);
+                if (ImGui.Checkbox($"##mat_{gs.Id}", ref trackMat))
+                {
+                    if (trackMat)
+                        configuration.MissingMateriaWarningGearsets.Add(gs.Id);
+                    else
+                        configuration.MissingMateriaWarningGearsets.Remove(gs.Id);
+                    changed = true;
+                }
+
+                // Column 4: (Placholder for Piece 4)
+                ImGui.TableNextColumn();
+                configuration.GearsetTargetItemLevels.TryGetValue(gs.Id, out short savedTarget);
+                int targetIlvl = savedTarget;
+                ImGui.SetNextItemWidth(90f);
+                if (ImGui.InputInt($"##ilvl_{gs.Id}", ref targetIlvl, 5, 10))
+                {
+                    configuration.GearsetTargetItemLevels[gs.Id] = (short)Math.Clamp(targetIlvl, 0, short.MaxValue);
+                    changed = true;
+                }
             }
 
-            // Column 4: (Placholder for Piece 4)
-            ImGui.TableNextColumn();
-            configuration.GearsetTargetItemLevels.TryGetValue(gs.Id, out short savedTarget);
-            int targetIlvl = savedTarget;
-            ImGui.SetNextItemWidth(90f);
-            if (ImGui.InputInt($"##ilvl_{gs.Id}", ref targetIlvl, 5, 10))
-            {
-                configuration.GearsetTargetItemLevels[gs.Id] = (short)Math.Clamp(targetIlvl, 0, short.MaxValue);
-                changed = true;
-            }
+            ImGui.EndTable();
         }
-
-        ImGui.EndTable();
 
         if (changed)
         {

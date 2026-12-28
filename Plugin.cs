@@ -2,18 +2,20 @@ using Dalamud.Game.Command;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Game.Gui;
 using Dalamud.Interface.Windowing;
+using Dalamud.Game.Inventory.InventoryEventArgTypes;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Component.GUI;
-using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using GearWarden.Services;
 using GearWarden.Windows;
+using GearWarden.Models;
 using System;
-using System.Runtime.CompilerServices;
-using System.Net;
+using System.Numerics;
+using System.Collections.Generic;
 
 namespace GearWarden;
 
@@ -69,14 +71,91 @@ public sealed class Plugin : IDalamudPlugin
     public readonly WindowSystem WindowSystem = new("GearWarden");
     private MainWindow MainWindow { get; init; }
     private GearsetQuickWindow QuickWindow { get; init; }
+    private NativeTooltipCompanionWindow TooltipCompanion { get; init; }
     private WarningPopupWindow WarningPopup { get; init; }
     private GearsetActionService GearsetActions { get; }
+    private NativeTooltipUpgradeService TooltipUpgradeService { get; }
     private DateTime? nextBackgroundCheckUtc;
+    private DateTime nextTooltipSnapshotRefreshUtc;
     private int lastSeenGearsetIndex = -2;
+    private int? lastSavedGearsetFingerprint;
+    private DateTime? nextSavedGearsetCheckUtc;
     internal static bool AllowNativeGearsetListOnce { get; set; } = false;
+
+    private unsafe void ObserveNativeItemTooltip()
+    {
+        if (!Configuration.EnableNativeUpgradeTooltips ||
+            !ClientState.IsLoggedIn || GameGui.GameUiHidden)
+        {
+            TooltipCompanion.HideTooltip();
+            return;
+        }
+
+        var addon = (AtkUnitBase*)GameGui
+            .GetAddonByName("ItemDetail", 1).Address;
+
+        ulong itemId = GameGui.HoveredItem;
+
+        if (addon == null ||
+            !addon->IsVisible ||
+            addon->RootNode == null ||
+            itemId == 0 ||
+            itemId > uint.MaxValue)
+        {
+            TooltipCompanion.HideTooltip();
+            return;
+        }
+
+        float width = addon->GetScaledWidth(true);
+        float height = addon->GetScaledHeight(true);
+
+        if (!float.IsFinite(width) ||
+            !float.IsFinite(height) ||
+            width <= 0 || height <= 0)
+        {
+            TooltipCompanion.HideTooltip();
+            return;
+        }
+
+        if (!TooltipUpgradeService.HasSnapshot)
+        {
+            if (DateTime.UtcNow < nextTooltipSnapshotRefreshUtc)
+            {
+                TooltipCompanion.HideTooltip();
+                return;
+            }
+
+            TooltipUpgradeService.UpdateSnapshot(
+                DataService.CaptureSnapshot());
+
+            nextTooltipSnapshotRefreshUtc =
+                DateTime.UtcNow.AddMilliseconds(500);
+        }
+
+        var upgrades = TooltipUpgradeService.GetUpgrades((uint)itemId);
+
+        if (upgrades.Count == 0)
+        {
+            TooltipCompanion.HideTooltip();
+            return;
+        }
+
+        TooltipCompanion.ShowTooltip(
+            (uint)itemId,
+            upgrades,
+            new Vector2(addon->X, addon->Y),
+            new Vector2(width, height));
+    }
+
+    private void OnArmoryDataRefreshed(GearWardenDataSnapshot snapshot, GearWardenWarningCollection warnings)
+    {
+        if (Configuration.EnableNativeUpgradeTooltips)
+            TooltipUpgradeService.UpdateSnapshot(snapshot);
+    }
 
     public void DrawWindows()
     {
+        ObserveNativeItemTooltip();
         using var themeScope =
             GearWardenThemeService.Apply(Configuration.InterfaceTheme);
 
@@ -107,6 +186,10 @@ public sealed class Plugin : IDalamudPlugin
 
         var upgradeService = new EquipmentUpgradeService(lookupService);
 
+        TooltipUpgradeService = new NativeTooltipUpgradeService(lookupService, upgradeService);
+
+        TooltipCompanion = new NativeTooltipCompanionWindow(lookupService);
+
         GearsetActions = new GearsetActionService(Condition, ClientState, GearsetReader, Configuration);
 
         GearsetActions.GearsetActionRequested += ScheduleBackgroundCheck;
@@ -123,9 +206,12 @@ public sealed class Plugin : IDalamudPlugin
 
         MainWindow.DataRefreshed += QuickWindow.ApplySnapshot;
 
+        MainWindow.DataRefreshed += OnArmoryDataRefreshed;
+
         WindowSystem.AddWindow(MainWindow);
         WindowSystem.AddWindow(WarningPopup);
         WindowSystem.AddWindow(QuickWindow);
+        WindowSystem.AddWindow(TooltipCompanion);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -138,6 +224,8 @@ public sealed class Plugin : IDalamudPlugin
         ClientState.Login += ScheduleBackgroundCheck;
         ClientState.ClassJobChanged += OnClassJobChanged;
         Framework.Update += OnFrameworkUpdate;
+        GameInventory.InventoryChanged += OnInventoryChanged;
+        GameGui.AgentUpdate += OnAgentUpdate;
 
         AddonLifecycle.RegisterListener(AddonEvent.PostSetup, "GearSetList", OnGearsetListSetup);
 
@@ -145,6 +233,54 @@ public sealed class Plugin : IDalamudPlugin
             ScheduleBackgroundCheck();
 
         Log.Information("GearWarden initialized successfully.");
+    }
+
+    private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> args)
+    {
+        TooltipUpgradeService.InvalidateSnapshot();
+    }
+
+    private void CheckSavedGearsetChanges()
+    {
+        if (nextSavedGearsetCheckUtc.HasValue &&
+            DateTime.UtcNow < nextSavedGearsetCheckUtc.Value)
+            return;
+
+        if (lastSavedGearsetFingerprint.HasValue &&
+            !nextSavedGearsetCheckUtc.HasValue)
+            return;
+
+        var fingerprint = GearsetReader.GetSavedGearsetFingerprint();
+
+        if (!fingerprint.HasValue)
+        {
+            nextSavedGearsetCheckUtc =
+                DateTime.UtcNow.AddMilliseconds(500);
+
+            return;
+        }
+
+        nextSavedGearsetCheckUtc = null;
+
+        bool changed = lastSavedGearsetFingerprint.HasValue &&
+            lastSavedGearsetFingerprint.Value != fingerprint.Value;
+
+        lastSavedGearsetFingerprint = fingerprint;
+
+        if (!changed)
+            return;
+
+        TooltipUpgradeService.InvalidateSnapshot();
+    }
+
+    private void OnAgentUpdate(AgentUpdateFlag flags)
+    {
+        if ((flags & AgentUpdateFlag.ActionBarUpdate) ==
+            AgentUpdateFlag.None)
+            return;
+
+        nextSavedGearsetCheckUtc ??=
+        DateTime.UtcNow.AddMilliseconds(500);
     }
 
     public void Dispose()
@@ -155,10 +291,13 @@ public sealed class Plugin : IDalamudPlugin
         ClientState.Login -= ScheduleBackgroundCheck;
         ClientState.ClassJobChanged -= OnClassJobChanged;
         Framework.Update -= OnFrameworkUpdate;
+        GameInventory.InventoryChanged -= OnInventoryChanged;
+        GameGui.AgentUpdate -= OnAgentUpdate;
 
         AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, "GearSetList", OnGearsetListSetup);
 
         MainWindow.DataRefreshed -= QuickWindow.ApplySnapshot;
+        MainWindow.DataRefreshed -= OnArmoryDataRefreshed;
 
         GearsetActions.GearsetActionRequested -= ScheduleBackgroundCheck;
 
@@ -187,6 +326,7 @@ public sealed class Plugin : IDalamudPlugin
     private void ScheduleBackgroundCheck()
 
     {
+        TooltipUpgradeService.InvalidateSnapshot();
         nextBackgroundCheckUtc = DateTime.UtcNow.AddSeconds(3);
     }
 
@@ -200,8 +340,14 @@ public sealed class Plugin : IDalamudPlugin
         if (!ClientState.IsLoggedIn)
         {
             lastSeenGearsetIndex = -2;
+            lastSavedGearsetFingerprint = null;
+            nextSavedGearsetCheckUtc = null;
+            if (TooltipUpgradeService.HasSnapshot)
+                TooltipUpgradeService.InvalidateSnapshot();
             return;
         }
+
+        CheckSavedGearsetChanges();
 
         var module = RaptureGearsetModule.Instance();
         int currentGs = module != null ? module->CurrentGearsetIndex : -1;
@@ -209,6 +355,7 @@ public sealed class Plugin : IDalamudPlugin
         // Trigger a 2-second delayed check whenever login or gearset swap occurs
         if (currentGs != lastSeenGearsetIndex)
         {
+            TooltipUpgradeService.InvalidateSnapshot();
             lastSeenGearsetIndex = currentGs;
             nextBackgroundCheckUtc = DateTime.UtcNow.AddSeconds(2);
         }

@@ -22,6 +22,7 @@ public class Configuration : IPluginConfiguration
     public bool EnableWarningPopups { get; set; } = true;
     public bool PopupEquippedGearsetOnly { get; set; } = true;
     public bool ReplaceNativeGearsetWindow { get; set; } = false;
+    public bool EnableNativeUpgradeTooltips { get; set; } = false;
     public bool QuickViewPinToRight { get; set; } = true;
     public List<byte> MissingMateriaWarningGearsets { get; set; } = [];
     public bool WarnAboutLowItemLevel { get; set; } = true;
