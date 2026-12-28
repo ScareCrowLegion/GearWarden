@@ -1,0 +1,31 @@
+[
+    {
+        "Author":  "ScareCrowLegion",
+        "Name":  "GearWarden",
+        "InternalName":  "GearWarden",
+        "AssemblyVersion":  "0.1.0.0",
+        "Description":  "A Final Fantasy XIV Dalamud plugin for gearset monitoring and equipment maintenance.",
+        "ApplicableVersion":  "any",
+        "RepoUrl":  "https://github.com/ScareCrowLegion/GearWarden",
+        "Tags":  [
+                     "gear",
+                     "gearsets",
+                     "equipment",
+                     "maintenance",
+                     "monitoring"
+                 ],
+        "DalamudApiLevel":  15,
+        "LoadRequiredState":  0,
+        "LoadSync":  false,
+        "CanUnloadAsync":  false,
+        "LoadPriority":  0,
+        "Punchline":  "Monitor your gearsets and stay ahead of equipment maintenance.",
+        "AcceptsFeedback":  true,
+        "DownloadLinkInstall":  "https://raw.githubusercontent.com/ScareCrowLegion/GearWarden/beta-repo/packages/GearWarden-0.1.0-9796a1c.zip",
+        "DownloadLinkUpdate":  "https://raw.githubusercontent.com/ScareCrowLegion/GearWarden/beta-repo/packages/GearWarden-0.1.0-9796a1c.zip",
+        "DownloadLinkTesting":  "https://raw.githubusercontent.com/ScareCrowLegion/GearWarden/beta-repo/packages/GearWarden-0.1.0-9796a1c.zip",
+        "IsHide":  false,
+        "IsTestingExclusive":  false,
+        "LastUpdate":  "1798427044"
+    }
+]
